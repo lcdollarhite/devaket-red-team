@@ -1,0 +1,11 @@
+# PentAGI Custom LLM Provider Configuration
+# See upstream docs for full options:
+# https://github.com/vxcontrol/pentagi#custom-llm-provider-configuration
+#
+# Example:
+# simple:
+#   model: "provider/model-name"
+#   temperature: 0.7
+#   top_p: 0.95
+#   n: 1
+#   max_tokens: 4000

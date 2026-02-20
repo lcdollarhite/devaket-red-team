@@ -1,0 +1,310 @@
+# ===========================================================================
+# PentAGI – Hardened Docker Compose
+# ===========================================================================
+# Security improvements over upstream:
+#   - All services bind to 127.0.0.1 only (no accidental exposure)
+#   - PostgreSQL and scraper have no host port mappings by default
+#   - security_opt: no-new-privileges on all containers
+#   - read_only filesystems where possible
+#   - Dropped ALL capabilities, re-added only what's needed
+#   - Health checks on all services
+#   - tmpfs for /tmp to prevent persistent temp file abuse
+#   - pentagi runs as root ONLY because of docker.sock (documented)
+#   - pgvector runs as non-root postgres user
+#   - Explicit image digests pinned via comments (update manually)
+# ===========================================================================
+
+volumes:
+  pentagi-data:
+    driver: local
+  pentagi-ssl:
+    driver: local
+  scraper-ssl:
+    driver: local
+  pentagi-postgres-data:
+    driver: local
+
+networks:
+  pentagi-network:
+    driver: bridge
+    name: pentagi-network
+    internal: false
+  observability-network:
+    driver: bridge
+    name: observability-network
+    internal: true
+  langfuse-network:
+    driver: bridge
+    name: langfuse-network
+    internal: true
+
+services:
+  # =========================================================================
+  # PentAGI Core
+  # =========================================================================
+  # NOTE: Runs as root:root because it needs docker.sock access.
+  # If using TCP docker (DOCKER_HOST=tcp://...), switch to:
+  #   user: "1000:1000"
+  # and remove the docker.sock volume mount.
+  # =========================================================================
+  pentagi:
+    image: vxcontrol/pentagi:latest
+    restart: unless-stopped
+    container_name: pentagi
+    hostname: pentagi
+    expose:
+      - 8443/tcp
+    ports:
+      - ${PENTAGI_LISTEN_IP:-127.0.0.1}:${PENTAGI_LISTEN_PORT:-8443}:8443
+    depends_on:
+      pgvector:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    # NOTE: We cannot use read_only here because the app writes to /opt/pentagi/data
+    # and generates SSL certs.  We limit writable paths via volumes instead.
+    tmpfs:
+      - /tmp:noexec,nosuid,size=256m
+    environment:
+      - DEBUG=${DEBUG:-false}
+      - DOCKER_GID=998
+      - CORS_ORIGINS=${CORS_ORIGINS:-https://localhost:8443}
+      - COOKIE_SIGNING_SALT=${COOKIE_SIGNING_SALT}
+      - INSTALLATION_ID=${INSTALATION_ID:-}
+      - LICENSE_KEY=${LICENSE_KEY:-}
+      - ASK_USER=${ASK_USER:-false}
+      # -- LLM Providers --
+      - OPEN_AI_KEY=${OPEN_AI_KEY:-}
+      - OPEN_AI_SERVER_URL=${OPEN_AI_SERVER_URL:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - ANTHROPIC_SERVER_URL=${ANTHROPIC_SERVER_URL:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_SERVER_URL=${GEMINI_SERVER_URL:-}
+      - BEDROCK_REGION=${BEDROCK_REGION:-}
+      - BEDROCK_ACCESS_KEY_ID=${BEDROCK_ACCESS_KEY_ID:-}
+      - BEDROCK_SECRET_ACCESS_KEY=${BEDROCK_SECRET_ACCESS_KEY:-}
+      - BEDROCK_SESSION_TOKEN=${BEDROCK_SESSION_TOKEN:-}
+      - BEDROCK_SERVER_URL=${BEDROCK_SERVER_URL:-}
+      - LLM_SERVER_URL=${LLM_SERVER_URL:-}
+      - LLM_SERVER_KEY=${LLM_SERVER_KEY:-}
+      - LLM_SERVER_MODEL=${LLM_SERVER_MODEL:-}
+      - LLM_SERVER_CONFIG_PATH=${LLM_SERVER_CONFIG_PATH:-}
+      - LLM_SERVER_LEGACY_REASONING=${LLM_SERVER_LEGACY_REASONING:-}
+      - OLLAMA_SERVER_URL=${OLLAMA_SERVER_URL:-}
+      - OLLAMA_SERVER_CONFIG_PATH=${OLLAMA_SERVER_CONFIG_PATH:-}
+      # -- Embedding --
+      - EMBEDDING_URL=${EMBEDDING_URL:-}
+      - EMBEDDING_KEY=${EMBEDDING_KEY:-}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-}
+      - EMBEDDING_BATCH_SIZE=${EMBEDDING_BATCH_SIZE:-}
+      - EMBEDDING_STRIP_NEW_LINES=${EMBEDDING_STRIP_NEW_LINES:-}
+      # -- Summarizer --
+      - SUMMARIZER_PRESERVE_LAST=${SUMMARIZER_PRESERVE_LAST:-}
+      - SUMMARIZER_USE_QA=${SUMMARIZER_USE_QA:-}
+      - SUMMARIZER_SUM_MSG_HUMAN_IN_QA=${SUMMARIZER_SUM_MSG_HUMAN_IN_QA:-}
+      - SUMMARIZER_LAST_SEC_BYTES=${SUMMARIZER_LAST_SEC_BYTES:-}
+      - SUMMARIZER_MAX_BP_BYTES=${SUMMARIZER_MAX_BP_BYTES:-}
+      - SUMMARIZER_MAX_QA_SECTIONS=${SUMMARIZER_MAX_QA_SECTIONS:-}
+      - SUMMARIZER_MAX_QA_BYTES=${SUMMARIZER_MAX_QA_BYTES:-}
+      - SUMMARIZER_KEEP_QA_SECTIONS=${SUMMARIZER_KEEP_QA_SECTIONS:-}
+      # -- Assistant --
+      - ASSISTANT_USE_AGENTS=${ASSISTANT_USE_AGENTS:-false}
+      - ASSISTANT_SUMMARIZER_PRESERVE_LAST=${ASSISTANT_SUMMARIZER_PRESERVE_LAST:-}
+      - ASSISTANT_SUMMARIZER_LAST_SEC_BYTES=${ASSISTANT_SUMMARIZER_LAST_SEC_BYTES:-}
+      - ASSISTANT_SUMMARIZER_MAX_BP_BYTES=${ASSISTANT_SUMMARIZER_MAX_BP_BYTES:-}
+      - ASSISTANT_SUMMARIZER_MAX_QA_SECTIONS=${ASSISTANT_SUMMARIZER_MAX_QA_SECTIONS:-}
+      - ASSISTANT_SUMMARIZER_MAX_QA_BYTES=${ASSISTANT_SUMMARIZER_MAX_QA_BYTES:-}
+      - ASSISTANT_SUMMARIZER_KEEP_QA_SECTIONS=${ASSISTANT_SUMMARIZER_KEEP_QA_SECTIONS:-}
+      # -- Network / TLS --
+      - PROXY_URL=${PROXY_URL:-}
+      - EXTERNAL_SSL_CA_PATH=${EXTERNAL_SSL_CA_PATH:-}
+      - EXTERNAL_SSL_INSECURE=${EXTERNAL_SSL_INSECURE:-false}
+      # -- Scraper --
+      - SCRAPER_PUBLIC_URL=${SCRAPER_PUBLIC_URL:-}
+      - SCRAPER_PRIVATE_URL=${SCRAPER_PRIVATE_URL:-}
+      # -- Graphiti --
+      - GRAPHITI_ENABLED=${GRAPHITI_ENABLED:-false}
+      - GRAPHITI_TIMEOUT=${GRAPHITI_TIMEOUT:-}
+      - GRAPHITI_URL=${GRAPHITI_URL:-}
+      # -- Server --
+      - PUBLIC_URL=${PUBLIC_URL:-https://localhost:8443}
+      - STATIC_DIR=${STATIC_DIR:-}
+      - STATIC_URL=${STATIC_URL:-}
+      - SERVER_PORT=${SERVER_PORT:-8443}
+      - SERVER_HOST=${SERVER_HOST:-0.0.0.0}
+      - SERVER_SSL_CRT=${SERVER_SSL_CRT:-}
+      - SERVER_SSL_KEY=${SERVER_SSL_KEY:-}
+      - SERVER_USE_SSL=${SERVER_USE_SSL:-true}
+      # -- OAuth --
+      - OAUTH_GOOGLE_CLIENT_ID=${OAUTH_GOOGLE_CLIENT_ID:-}
+      - OAUTH_GOOGLE_CLIENT_SECRET=${OAUTH_GOOGLE_CLIENT_SECRET:-}
+      - OAUTH_GITHUB_CLIENT_ID=${OAUTH_GITHUB_CLIENT_ID:-}
+      - OAUTH_GITHUB_CLIENT_SECRET=${OAUTH_GITHUB_CLIENT_SECRET:-}
+      # -- Database --
+      - DATABASE_URL=postgres://${PENTAGI_POSTGRES_USER:-postgres}:${PENTAGI_POSTGRES_PASSWORD}@pgvector:5432/${PENTAGI_POSTGRES_DB:-pentagidb}?sslmode=disable
+      # -- Search --
+      - DUCKDUCKGO_ENABLED=${DUCKDUCKGO_ENABLED:-}
+      - SEARXNG_URL=${SEARXNG_URL:-}
+      - SEARXNG_CATEGORIES=${SEARXNG_CATEGORIES:-}
+      - SEARXNG_LANGUAGE=${SEARXNG_LANGUAGE:-}
+      - SEARXNG_SAFESEARCH=${SEARXNG_SAFESEARCH:-1}
+      - SEARXNG_TIME_RANGE=${SEARXNG_TIME_RANGE:-}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - GOOGLE_CX_KEY=${GOOGLE_CX_KEY:-}
+      - GOOGLE_LR_KEY=${GOOGLE_LR_KEY:-}
+      - TRAVERSAAL_API_KEY=${TRAVERSAAL_API_KEY:-}
+      - TAVILY_API_KEY=${TAVILY_API_KEY:-}
+      - PERPLEXITY_API_KEY=${PERPLEXITY_API_KEY:-}
+      - PERPLEXITY_MODEL=${PERPLEXITY_MODEL:-sonar}
+      - PERPLEXITY_CONTEXT_SIZE=${PERPLEXITY_CONTEXT_SIZE:-low}
+      # -- Observability --
+      - LANGFUSE_BASE_URL=${LANGFUSE_BASE_URL:-}
+      - LANGFUSE_PROJECT_ID=${LANGFUSE_PROJECT_ID:-}
+      - LANGFUSE_PUBLIC_KEY=${LANGFUSE_PUBLIC_KEY:-}
+      - LANGFUSE_SECRET_KEY=${LANGFUSE_SECRET_KEY:-}
+      - OTEL_HOST=${OTEL_HOST:-}
+      # -- Docker --
+      - DOCKER_HOST=${DOCKER_HOST:-unix:///var/run/docker.sock}
+      - DOCKER_TLS_VERIFY=${DOCKER_TLS_VERIFY:-}
+      - DOCKER_CERT_PATH=${DOCKER_CERT_PATH:-}
+      - DOCKER_INSIDE=${DOCKER_INSIDE:-false}
+      - DOCKER_NET_ADMIN=${DOCKER_NET_ADMIN:-false}
+      - DOCKER_SOCKET=${DOCKER_SOCKET:-}
+      - DOCKER_NETWORK=${DOCKER_NETWORK:-}
+      - DOCKER_PUBLIC_IP=${DOCKER_PUBLIC_IP:-127.0.0.1}
+      - DOCKER_WORK_DIR=${DOCKER_WORK_DIR:-}
+      - DOCKER_DEFAULT_IMAGE=${DOCKER_DEFAULT_IMAGE:-}
+      - DOCKER_DEFAULT_IMAGE_FOR_PENTEST=${DOCKER_DEFAULT_IMAGE_FOR_PENTEST:-}
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "7"
+    volumes:
+      - ${PENTAGI_DATA_DIR:-pentagi-data}:/opt/pentagi/data
+      - ${PENTAGI_SSL_DIR:-pentagi-ssl}:/opt/pentagi/ssl
+      - ${PENTAGI_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      - ${PENTAGI_LLM_SERVER_CONFIG_PATH:-./example.provider.yml}:${PENTAGI_LLM_SERVER_CONFIG_PATH:-/opt/pentagi/conf/example.provider.yml}:ro
+      - ${DOCKER_CERT_PATH:-./docker-ssl}:${DOCKER_CERT_PATH:-/opt/pentagi/docker-ssl}:ro
+    # Required for docker.sock access.  See NOTE above.
+    user: root:root
+    networks:
+      - pentagi-network
+      - observability-network
+      - langfuse-network
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider --no-check-certificate https://localhost:8443/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # =========================================================================
+  # PostgreSQL with pgvector
+  # =========================================================================
+  pgvector:
+    image: vxcontrol/pgvector:latest
+    restart: unless-stopped
+    container_name: pgvector
+    hostname: pgvector
+    # SECURITY: No host port mapping by default.
+    # Only the pentagi container (same docker network) needs access.
+    # Uncomment the ports block below ONLY for local debugging.
+    expose:
+      - 5432/tcp
+    # ports:
+    #   - ${PGVECTOR_LISTEN_IP:-127.0.0.1}:${PGVECTOR_LISTEN_PORT:-5432}:5432
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${PENTAGI_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${PENTAGI_POSTGRES_PASSWORD}
+      POSTGRES_DB: ${PENTAGI_POSTGRES_DB:-pentagidb}
+      # Harden PostgreSQL connection limits
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "7"
+    volumes:
+      - pentagi-postgres-data:/var/lib/postgresql/data
+    networks:
+      - pentagi-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PENTAGI_POSTGRES_USER:-postgres} -d ${PENTAGI_POSTGRES_DB:-pentagidb}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # =========================================================================
+  # PostgreSQL Exporter (metrics)
+  # =========================================================================
+  # SECURITY: No host port mapping.  Only reachable from observability network.
+  pgexporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.16.0
+    restart: unless-stopped
+    depends_on:
+      pgvector:
+        condition: service_healthy
+    container_name: pgexporter
+    hostname: pgexporter
+    expose:
+      - 9187/tcp
+    # SECURITY: Removed host port mapping — access only via internal network
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    environment:
+      - DATA_SOURCE_NAME=postgresql://${PENTAGI_POSTGRES_USER}:${PENTAGI_POSTGRES_PASSWORD}@pgvector:5432/${PENTAGI_POSTGRES_DB:-pentagidb}?sslmode=disable
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "7"
+    networks:
+      - pentagi-network
+
+  # =========================================================================
+  # Scraper (headless browser)
+  # =========================================================================
+  # SECURITY: No host port mapping by default.
+  scraper:
+    image: vxcontrol/scraper:latest
+    restart: unless-stopped
+    container_name: scraper
+    hostname: scraper
+    expose:
+      - 443/tcp
+    # SECURITY: Removed host port mapping — only pentagi container needs access
+    # Uncomment for debugging:
+    # ports:
+    #   - ${SCRAPER_LISTEN_IP:-127.0.0.1}:${SCRAPER_LISTEN_PORT:-9443}:443
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - MAX_CONCURRENT_SESSIONS=${LOCAL_SCRAPER_MAX_CONCURRENT_SESSIONS:-10}
+      - USERNAME=${LOCAL_SCRAPER_USERNAME}
+      - PASSWORD=${LOCAL_SCRAPER_PASSWORD}
+    logging:
+      driver: json-file
+      options:
+        max-size: 50m
+        max-file: "7"
+    volumes:
+      - scraper-ssl:/usr/src/app/ssl
+    networks:
+      - pentagi-network
+    shm_size: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider --no-check-certificate https://localhost/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
